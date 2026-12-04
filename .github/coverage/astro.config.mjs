@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createInstrumenter } from 'istanbul-lib-instrument';
+import istanbul from 'istanbul-lib-instrument';
 import config from '../../web/web/astro.config.mjs';
 
 const repo = fileURLToPath(new URL('../..', import.meta.url));
@@ -20,7 +20,7 @@ const authoredCoverage = {
             if (code !== readFileSync(id.split('?')[0], 'utf8')) {
               throw new Error('Expected untouched authored browser source: ' + path);
             }
-            const instrumenter = createInstrumenter({
+            const instrumenter = istanbul.createInstrumenter({
               esModules: true, parserPlugins: ['jsx', 'typescript'], produceSourceMap: true,
             });
             return { code: instrumenter.instrumentSync(code, path), map: instrumenter.lastSourceMap() };
