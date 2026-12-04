@@ -8,9 +8,10 @@ trap 'if [ -n "${web_pid:-}" ]; then kill "$web_pid" || true; fi; if [ -n "${api
 npm ci --ignore-scripts --prefix .github/coverage
 (cd web/web; npm ci; npm run build)
 (cd "$work"; exec "$workspace/server/target/debug/server") >"$work/api.log" 2>&1 & api_pid=$!
-(cd web/web; exec ./node_modules/.bin/astro dev --host 127.0.0.1 --port 4321 --config "$workspace/.github/coverage/astro.config.mjs") >"$work/web.log" 2>&1 & web_pid=$!
+(cd web/web; exec ./node_modules/.bin/astro dev --host 127.0.0.1 --port 4321 --config ../../.github/coverage/astro.config.mjs) >"$work/web.log" 2>&1 & web_pid=$!
 for i in $(seq 1 60); do
   if curl -fsS -o /dev/null http://127.0.0.1:4321/api/tasks; then break; fi
+  if ! kill -0 "$web_pid" 2>/dev/null; then cat "$work/web.log"; exit 1; fi
   sleep 1
 done
 if ! curl -fsS -o /dev/null http://127.0.0.1:4321/api/tasks; then cat "$work/api.log" "$work/web.log"; exit 1; fi
