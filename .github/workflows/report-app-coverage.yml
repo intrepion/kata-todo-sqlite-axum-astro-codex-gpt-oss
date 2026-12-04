@@ -1,0 +1,24 @@
+name: Report authored app coverage
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6.5.0
+        with:
+          node-version: '24'
+      - name: Install matching compiler and LLVM tools
+        run: rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
+      - name: Measure existing Rust and browser app
+        run: bash .github/coverage/run.sh
