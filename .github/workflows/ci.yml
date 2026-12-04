@@ -36,3 +36,141 @@ jobs:
           node-version: '24'
       - run: npm ci
       - run: npm run build
+  browser-validation:
+    name: Exact draft localhost browser validation
+    if: github.event_name == 'push' && github.ref_name == 'codex/verify-gpt-oss-todo-web-a8cc106d'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: a8cc106d0092ed1a2cb84f59b1231257cd54803b
+          persist-credentials: false
+      - uses: actions/setup-node@v6.5.0
+        with:
+          node-version: '24'
+      - name: Verify generated page and exercise real API through browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = a8cc106d0092ed1a2cb84f59b1231257cd54803b
+          workspace="$PWD"
+          work=$(mktemp -d)
+          trap 'if [ -n "${web_pid:-}" ]; then kill "$web_pid" || true; fi; if [ -n "${api_pid:-}" ]; then kill "$api_pid" || true; fi' EXIT
+          rustup toolchain install stable --profile minimal
+          (cd server; cargo +stable build --locked --bin server)
+          (cd web/web; npm ci; npm run build; test -s dist/index.html; grep -q "astro-island" dist/index.html)
+          (cd "$work"; exec "$workspace/server/target/debug/server") >"$work/api.log" 2>&1 & api_pid=$!
+          (cd web/web; exec ./node_modules/.bin/astro dev --host 127.0.0.1 --port 4321) >"$work/web.log" 2>&1 & web_pid=$!
+          for i in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://127.0.0.1:4321/api/tasks; then break; fi
+            sleep 1
+          done
+          if ! curl -fsS http://127.0.0.1:4321/api/tasks; then cat "$work/api.log" "$work/web.log"; exit 1; fi
+          export CHROME=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          "$CHROME" --version
+          cat >"$work/browser.mjs" <<'BROWSER'
+          import assert from 'node:assert/strict';
+          import { spawn } from 'node:child_process';
+          import { mkdtemp, readFile, rm } from 'node:fs/promises';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+          import { setTimeout as delay } from 'node:timers/promises';
+          
+          async function until(predicate, label) {
+            const deadline = Date.now() + 15000;
+            let lastError;
+            while (Date.now() < deadline) {
+              try { if (await predicate()) return; } catch (error) { lastError = error; }
+              await delay(100);
+            }
+            throw new Error('Timed out: ' + label, { cause: lastError });
+          }
+          
+          const profile = await mkdtemp(join(tmpdir(), 'gpt-oss-browser-'));
+          const chrome = spawn(process.env.CHROME, [
+            '--headless=new', '--no-sandbox', '--disable-background-networking',
+            '--disable-component-update', '--disable-sync', '--no-first-run',
+            '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
+            '--user-data-dir=' + profile, 'about:blank',
+          ], { stdio: 'ignore' });
+          let socket;
+          try {
+            let port;
+            await until(async () => {
+              port = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
+              return !!port;
+            }, 'Chrome debugging port');
+            const targets = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
+            const page = targets.find(target => target.type === 'page');
+            assert.ok(page, 'Chrome page');
+            socket = new WebSocket(page.webSocketDebuggerUrl);
+            await new Promise((resolve, reject) => {
+              const timer = setTimeout(() => reject(new Error('WebSocket timeout')), 5000);
+              socket.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
+              socket.addEventListener('error', reject, { once: true });
+            });
+            let nextId = 0;
+            async function send(method, params = {}) {
+              const id = ++nextId;
+              return new Promise((resolve, reject) => {
+                function onMessage(event) {
+                  const value = JSON.parse(event.data);
+                  if (value.id !== id) return;
+                  clearTimeout(timer);
+                  socket.removeEventListener('message', onMessage);
+                  if (value.error) { reject(new Error(JSON.stringify(value.error))); return; }
+                  resolve(value.result);
+                }
+                const timer = setTimeout(() => {
+                  socket.removeEventListener('message', onMessage);
+                  reject(new Error('CDP command timed out: ' + method));
+                }, 5000);
+                socket.addEventListener('message', onMessage);
+                socket.send(JSON.stringify({ id, method, params }));
+              });
+            }
+            async function evaluate(expression) {
+              const response = await send('Runtime.evaluate', { expression, returnByValue: true });
+              if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails));
+              return response.result.value;
+            }
+            async function tasks() {
+              const response = await fetch('http://127.0.0.1:4321/api/tasks');
+              assert.ok(response.ok);
+              return response.json();
+            }
+          
+            await send('Page.navigate', { url: 'http://127.0.0.1:4321/' });
+            await until(() => evaluate("document.querySelector('.task-form button')?.disabled === false"), 'hydrated To Do form');
+            assert.match(await evaluate("document.querySelector('h1').textContent"), /To.*Do List/);
+            assert.deepEqual(await tasks(), []);
+            await evaluate("const title = document.querySelector('input[placeholder=\"New task\"]'); title.value = 'Browser verification task'; title.dispatchEvent(new Event('input', {bubbles:true})); const description = document.querySelector('textarea'); description.value = 'Exact draft browser check'; description.dispatchEvent(new Event('input', {bubbles:true})); document.querySelector('form').requestSubmit();");
+            await until(() => evaluate("document.querySelector('.task-item span')?.textContent === 'Browser verification task'"), 'create task via the page');
+            let saved = await tasks();
+            assert.equal(saved.length, 1);
+            assert.equal(saved[0].description, 'Exact draft browser check');
+            assert.equal(saved[0].completed, false);
+            await evaluate("document.querySelector('.task-item input').click()");
+            await until(() => evaluate("document.querySelector('.task-item input')?.checked === true"), 'mark task complete via the page');
+            saved = await tasks();
+            assert.equal(saved[0].completed, true);
+          
+            const initialDocument = await evaluate('performance.timeOrigin');
+            await send('Page.reload');
+            await until(async () => (await evaluate('performance.timeOrigin')) !== initialDocument
+              && (await evaluate("document.querySelector('.task-item input')?.checked === true")), 'completed task persisted after reload');
+            await evaluate("document.querySelector('.task-item button').click()");
+            await until(() => evaluate("document.querySelector('.task-item') === null && document.querySelector('.task-form button')?.disabled === false"), 'delete task via the page');
+            assert.deepEqual(await tasks(), []);
+            console.log('Passed: actual browser UI loaded, created, completed, reloaded and deleted against Axum with temporary SQLite.');
+          } finally {
+            socket?.close();
+            if (chrome.exitCode === null) {
+              chrome.kill();
+              await Promise.race([new Promise(resolve => chrome.once('exit', resolve)), delay(2000)]);
+            }
+            await rm(profile, { recursive: true, force: true });
+          }
+          BROWSER
+          node "$work/browser.mjs"
