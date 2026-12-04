@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createCoverageMap } from 'istanbul-lib-coverage';
+import coverageLibrary from 'istanbul-lib-coverage';
+const { createCoverageMap } = coverageLibrary;
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
