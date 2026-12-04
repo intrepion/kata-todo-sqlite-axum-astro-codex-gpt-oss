@@ -14,12 +14,10 @@ const authoredCoverage = {
         plugins: [{
           name: 'kata-istanbul-before-solid',
           enforce: 'pre',
-          transform(code, id, options) {
+          load(id, options) {
             const path = relative(repo, id.split('?')[0]).replaceAll('\\', '/');
             if (options?.ssr || !runtime.has(path)) return;
-            if (code !== readFileSync(id.split('?')[0], 'utf8')) {
-              throw new Error('Expected untouched authored browser source: ' + path);
-            }
+            const code = readFileSync(id.split('?')[0], 'utf8');
             const instrumenter = istanbul.createInstrumenter({
               esModules: true, parserPlugins: ['jsx', 'typescript'], produceSourceMap: true,
             });
