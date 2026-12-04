@@ -35,5 +35,11 @@ async fn production_router_runs_task_lifecycle_against_sqlite() {
     assert!(deleted.starts_with("HTTP/1.1 204"), "{deleted}");
     let missing = request(addr, "DELETE", "/api/tasks/1", "").await;
     assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+    let stale = request(addr, "PUT", "/api/tasks/1", r#"{"completed":false}"#).await;
+    assert!(stale.starts_with("HTTP/1.1 404"), "{stale}");
+    let malformed = request(addr, "POST", "/api/tasks", r#"{"description":"No title"}"#).await;
+    assert!(malformed.starts_with("HTTP/1.1 422"), "{malformed}");
+    let empty = request(addr, "GET", "/api/tasks", "").await;
+    assert!(empty.starts_with("HTTP/1.1 200") && empty.contains("[]"), "{empty}");
     server.abort();
 }
