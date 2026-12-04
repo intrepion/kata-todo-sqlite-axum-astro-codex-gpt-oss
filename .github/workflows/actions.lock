@@ -6,6 +6,9 @@ workflows:
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v6.5.0'
+    '.github/workflows/report-app-coverage.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-node@v6.5.0'
     '.github/workflows/verify-lockfile.yml':
         - 'actions/checkout@v7.0.1'
 dependencies:
