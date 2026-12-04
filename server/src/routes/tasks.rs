@@ -2,10 +2,10 @@ use axum::{
     extract::{Extension, Path, Json},
     http::StatusCode,
     response::IntoResponse,
-    routing::{get, post, put, delete},
+    routing::{get, put},
     Router,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sqlx::SqlitePool;
 use crate::models::task::Task;
 use std::sync::Arc;

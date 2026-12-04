@@ -1,27 +1,16 @@
-use axum::Router;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    let pool = crate::db::init_db().await?;
-    let shared_pool = Arc::new(pool);
-
-    let app = Router::new()
-        .nest("/api", crate::routes::router())
-        .layer(axum::AddExtensionLayer::new(shared_pool))
-        .layer(tower_http::cors::CorsLayer::new());
-
+    let app = server::app(server::init_db().await?);
     let addr = SocketAddr::from(([127, 0, 0, 1], 3000));
-    println!("🚀 Server listening on {}", addr);
-    axum::Server::bind(&addr)
-        .serve(app.into_make_service())
-        .await?;
-
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    println!("Server listening on {}", listener.local_addr()?);
+    axum::serve(listener, app).await?;
     Ok(())
 }
