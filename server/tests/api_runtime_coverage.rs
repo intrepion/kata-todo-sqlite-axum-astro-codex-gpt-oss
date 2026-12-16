@@ -61,3 +61,29 @@ async fn missing_task_table_returns_server_errors() {
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn incomplete_legacy_row_returns_server_error_after_update() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT, description TEXT, completed BOOLEAN)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO tasks VALUES (1, 'Legacy task', NULL, 0)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Mutating a legacy row can succeed, but decoding it requires timestamps.
+    // A 200 would imply a usable task resource and a 404 would misidentify it.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, server::app(pool)).await });
+    let output = request(address, "PUT", "/api/tasks/1", r#"{"completed":true}"#).await;
+    server.abort();
+    assert!(output.starts_with("HTTP/1.1 500"), "{output}");
+}

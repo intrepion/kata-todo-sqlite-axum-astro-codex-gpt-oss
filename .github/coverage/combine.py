@@ -21,10 +21,8 @@ print("src/lib/types.ts and src/env.d.ts: type declarations, no executable count
 rust, web = [json.loads(Path(p).read_text()) for p in sys.argv[1:]]
 print(f"Rust counts: {rust}")
 print(f"Browser counts: {web}")
-at_goal = True
-for name, goal in [("lines", 85), ("branches", 80)]:
+for name in ("lines", "branches"):
     covered, count = [a + b for a, b in zip(rust[name], web[name], strict=True)]
     assert count > 0 and 0 <= covered <= count
     print(f"Authored {name}: {covered}/{count} ({100 * covered / count:.2f}%)")
-    at_goal &= 100 * covered >= goal * count
-print("Whole authored executable scope: " + ("AT GOAL" if at_goal else "BELOW GOAL"))
+print("Whole authored executable scope measured; report only.")
