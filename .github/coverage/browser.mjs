@@ -17,9 +17,14 @@ async function until(predicate, label) {
   throw new Error('Timed out: ' + label, { cause: lastError });
 }
 
+const portOverride = process.env.COVERAGE_WEB_PORT ?? '4321';
+assert.match(portOverride, /^[0-9]{1,5}$/);
+assert.ok(Number(portOverride) > 0 && Number(portOverride) <= 65535);
+const origin = 'http://127.0.0.1:' + portOverride;
 const profile = await mkdtemp(join(tmpdir(), 'gpt-oss-browser-'));
 const chrome = spawn(process.env.CHROME, [
-  '--headless=new', '--no-sandbox', '--disable-background-networking',
+  '--headless=new', ...(process.env.GITHUB_ACTIONS === 'true' ? ['--no-sandbox'] : []),
+  '--disable-background-networking',
   '--disable-component-update', '--disable-sync', '--no-first-run',
   '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
   '--user-data-dir=' + profile, 'about:blank',
@@ -66,12 +71,12 @@ try {
     return response.result.value;
   }
   async function tasks() {
-    const response = await fetch('http://127.0.0.1:4321/api/tasks');
+    const response = await fetch(origin + '/api/tasks');
     assert.ok(response.ok);
     return response.json();
   }
 
-  await send('Page.navigate', { url: 'http://127.0.0.1:4321/' });
+  await send('Page.navigate', { url: origin + '/' });
   const ready = () => evaluate("document.querySelector('.task-form button')?.disabled === false");
   await until(ready, 'hydrated To Do form');
   assert.match(await evaluate("document.querySelector('h1').textContent"), /To.*Do List/);
@@ -97,10 +102,36 @@ try {
   assert.equal(saved[0].description, 'Exact draft browser check');
   assert.equal(saved[0].completed, false);
   assert.equal(saved[1].description, null);
-  await evaluate("document.querySelector('.task-item input').click()");
-  await until(() => evaluate("document.querySelector('.task-item input')?.checked === true"), 'mark task complete via page');
+  // Hold the first network send so a queued submit/change/click is processed
+  // while the UI is disabled. Only the original update may reach the API.
+  await evaluate(`(() => {
+    const original = XMLHttpRequest.prototype.send;
+    const held = [];
+    XMLHttpRequest.prototype.send = function (...args) {
+      held.push(() => original.apply(this, args));
+    };
+    window.heldTaskRequests = held;
+    window.releaseTaskRequest = () => {
+      XMLHttpRequest.prototype.send = original;
+      for (const send of held) send();
+    };
+    const [first, second] = document.querySelectorAll('.task-item');
+    first.querySelector('input').click();
+    second.querySelector('input').checked = true;
+    second.querySelector('input').dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('form').dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+  })()`);
+  assert.equal(await evaluate("window.heldTaskRequests.length"), 1);
+  assert.equal(await ready(), false);
+  assert.equal(await evaluate("document.querySelectorAll('.task-item button')[1].disabled"), true);
+  assert.equal(await evaluate("document.querySelectorAll('.task-item input')[1].checked"), false);
+  assert.deepEqual(await tasks(), saved);
+  await evaluate("window.releaseTaskRequest()");
+  await until(async () => await ready() && await evaluate("document.querySelector('.task-item input')?.checked === true"), 'mark task complete via page');
   saved = await tasks();
   assert.equal(saved[0].completed, true);
+  assert.equal(saved.length, 2);
+  assert.equal(saved[1].completed, false);
 
   // Leave the persisted record alone, but simulate one browser transport failure.
   await evaluate("window.previousXHR = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.send = function() { queueMicrotask(() => this.dispatchEvent(new ProgressEvent('error'))); };");
@@ -132,6 +163,15 @@ try {
   for (const path of audited) {
     const summary = coverage.fileCoverageFor(path).toSummary();
     console.log(path, summary);
+    const { b: hits, branchMap } = coverage.fileCoverageFor(path).data;
+    for (const [id, outcomes] of Object.entries(hits)) {
+      for (const [index, count] of outcomes.entries()) {
+        if (!count) {
+          const { line, column } = branchMap[id].locations[index].start;
+          console.log(`Uncovered branch ${path}:${line}:${column + 1}`);
+        }
+      }
+    }
     for (const name of Object.keys(counts)) {
       counts[name][0] += summary[name].covered;
       counts[name][1] += summary[name].total;

@@ -1,10 +1,12 @@
 """Measure production Rust via the real integration test, without test-only code in scope."""
+import http.client
 import json
 from pathlib import Path
 import socket
 import sys
 import subprocess
 import tempfile
+import time
 import os
 
 toolchain = "+nightly-2026-11-26"
@@ -19,8 +21,8 @@ def capture(*args, **kwargs):
 with tempfile.TemporaryDirectory(prefix="gpt-oss-rust-coverage-") as scratch:
     work = Path(scratch)
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"),
-               RUSTFLAGS="-C instrument-coverage -Z coverage-options=branch",
-               LLVM_PROFILE_FILE=str(work / "coverage-%p-%m.profraw"))
+               RUSTFLAGS="-C instrument-coverage -Z coverage-options=branch -C llvm-args=-runtime-counter-relocation",
+               LLVM_PROFILE_FILE=str(work / "build-%p-%m.profraw"))
     build = capture("cargo", toolchain, "test", "--test", "api_runtime_coverage",
                     "--locked", "--no-run", "--message-format=json", env=env)
     artifacts = [json.loads(line) for line in build.splitlines()]
@@ -29,6 +31,7 @@ with tempfile.TemporaryDirectory(prefix="gpt-oss-rust-coverage-") as scratch:
     if len(tests) != 1:
         raise SystemExit("Expected one exact integration test binary")
     exe = tests[0]["executable"]
+    env["LLVM_PROFILE_FILE"] = str(work / "coverage-%p-%m.profraw")
     subprocess.run([exe], check=True, env=env)
     objects = sorted({r["executable"] for r in artifacts if r.get("executable")
                       and r.get("reason") == "compiler-artifact"
@@ -39,12 +42,43 @@ with tempfile.TemporaryDirectory(prefix="gpt-oss-rust-coverage-") as scratch:
     # The production binary exits normally after reporting the expected bind error,
     # allowing the instrumented runtime to flush startup counters.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+        occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         occupied.bind(("127.0.0.1", 3000))
         occupied.listen()
         failure = subprocess.run(objects, cwd=work, env=env, text=True, capture_output=True, timeout=15)
         if failure.returncode == 0 or "AddrInUse" not in failure.stderr or not (work / "tasks.db").is_file():
             raise SystemExit("Unexpected startup result: " + failure.stderr)
         print("Verified production startup reports an occupied port after opening SQLite")
+    # Linux continuous counters record successful serve() without changing the
+    # program just to add a test shutdown hook.
+    live = dict(env, LLVM_PROFILE_FILE=str(work / "coverage-%p-%m%c.profraw"))
+    log_path = work / "server.log"
+    with log_path.open("w") as log, subprocess.Popen(
+        objects, cwd=work, env=live, stdout=log, stderr=subprocess.STDOUT,
+    ) as process:
+        try:
+            deadline = time.monotonic() + 10
+            while "Server listening on 127.0.0.1:3000" not in log_path.read_text():
+                if process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError("Could not start instrumented server: " + log_path.read_text())
+                time.sleep(0.025)
+            connection = http.client.HTTPConnection("127.0.0.1", 3000, timeout=5)
+            try:
+                connection.request("GET", "/api/tasks")
+                response = connection.getresponse()
+                if response.status != 200 or json.loads(response.read()) != []:
+                    raise RuntimeError("Real server did not return its fresh SQLite task list")
+            finally:
+                connection.close()
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+    print("Executable smoke passed: real main and fresh SQLite over loopback HTTP")
     profiles = sorted(str(p) for p in work.glob("coverage-*.profraw"))
     if not profiles:
         raise SystemExit("No profiles were generated")
